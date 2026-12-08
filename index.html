@@ -3326,18 +3326,19 @@
       var adminMessagesList = document.getElementById('adminMessagesList');
       var currentIsAdmin = false;
       var visitRecorded = false;
-      var CLOUD_MAILBOX_KEY = 'egi_ruang_sunyi_inbox_v4';
-      var SHARED_ROOM_ID = 'egi_ruang_sunyi_shared_room_2121_v4';
-      var KEYVAL_APP_KEY_STORAGE = 'egi_keyval_app_key_v4';
+      var CLOUD_MAILBOX_KEY = 'egi_ruang_sunyi_inbox_v5';
+      var SHARED_ROOM_ID = 'egi_ruang_sunyi_shared_room_2121_v5';
+      var KEYVAL_APP_KEY_STORAGE = 'egi_keyval_app_key_v5';
       var KEYVAL_API_BASE = 'https://keyvalue.immanuel.co/api/KeyVal';
-      var KEYVAL_SHARED_KEY_NAME = 'egi_ruang_sunyi_msg_list_v4';
-      var KVDB_BUCKET_URL = 'https://kvdb.io/EgiRuangSunyiMailboxV4/messages';
+      var KEYVAL_SHARED_KEY_NAME = 'egi_ruang_sunyi_msg_list_v5';
+      var JSONBLOB_ROOM_ID = '019b0c7a-7d4e-7b2a-9c11-8e4f2a6b9012';
+      var JSONBLOB_ENDPOINT = 'https://jsonblob.com/api/jsonBlob/' + JSONBLOB_ROOM_ID;
       var PUBLIC_KV_GET_URL = 'https://api.keyvalue.xyz/get/' + encodeURIComponent(SHARED_ROOM_ID);
       var PUBLIC_KV_SET_URL = 'https://api.keyvalue.xyz/set/' + encodeURIComponent(SHARED_ROOM_ID);
-      var FORMSUBMIT_AJAX_ENDPOINT = 'https://formsubmit.co/ajax/egi.ruangsunyi.inbox@gmail.com';
+      var APPS_SCRIPT_ENDPOINT = '';
       var VISITOR_COUNTER_NAMESPACE = 'egi_ruang_sunyi_catatan_kecil';
-      var VISITOR_COUNTER_KEY = 'total_pengunjung_v4';
-      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v4';
+      var VISITOR_COUNTER_KEY = 'total_pengunjung_v5';
+      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v5';
 
       function getSharedMailboxRoomKey() {
         return CLOUD_MAILBOX_KEY;
@@ -3456,7 +3457,11 @@
       }
 
       function fetchSharedRoomMessages() {
-        var kvdbReq = fetch(KVDB_BUCKET_URL + '?t=' + Date.now(), { cache: 'no-store' })
+        var blobReq = fetch(JSONBLOB_ENDPOINT + '?t=' + Date.now(), {
+          method: 'GET',
+          headers: { 'Accept': 'application/json' },
+          cache: 'no-store'
+        })
           .then(function (res) {
             if (!res || !res.ok) return [];
             return res.text();
@@ -3501,17 +3506,21 @@
             });
         });
 
-        return Promise.all([kvdbReq, pubKvReq, immanuelReq]).then(function (parts) {
+        return Promise.all([blobReq, pubKvReq, immanuelReq]).then(function (parts) {
           return mergeMessageLists(mergeMessageLists(parts[0], parts[1]), parts[2]);
         });
       }
 
       function writeSharedRoomMessages(list) {
-        var payload = JSON.stringify(list);
+        var safeList = Array.isArray(list) ? list.slice(-200) : [];
+        var payload = JSON.stringify(safeList);
 
-        var kvdbWrite = fetch(KVDB_BUCKET_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+        var blobWrite = fetch(JSONBLOB_ENDPOINT, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json'
+          },
           body: payload
         })
           .then(function (res) { return Boolean(res && res.ok); })
@@ -3536,7 +3545,7 @@
             .catch(function () { return false; });
         });
 
-        return Promise.all([kvdbWrite, pubKvWrite, immanuelWrite]).then(function (results) {
+        return Promise.all([blobWrite, pubKvWrite, immanuelWrite]).then(function (results) {
           return Boolean(results[0] || results[1] || results[2]);
         });
       }
@@ -3595,24 +3604,7 @@
             return updatedLocal;
           });
 
-        var formSubmitPromise = fetch(FORMSUBMIT_AJAX_ENDPOINT, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json'
-          },
-          body: JSON.stringify({
-            _subject: 'Pesan Baru untuk Egi — Ruang Sunyi',
-            pengirim: newMsg.sender,
-            waktu: newMsg.time,
-            pesan: newMsg.text,
-            id_pesan: newMsg.id
-          })
-        }).catch(function () {
-          return null;
-        });
-
-        Promise.all([fsPromise, sharedRoomPromise, formSubmitPromise])
+        Promise.all([fsPromise, sharedRoomPromise])
           .then(function (results) {
             var finalList = results && results[1] ? results[1] : updatedLocal;
             if (done) done(finalList);
