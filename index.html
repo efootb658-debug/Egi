@@ -3502,6 +3502,24 @@
             return parseRemoteMessagesPayload(rawText);
           })
           .catch(function () {
+            return [];
+          });
+
+        var immanuelReq = resolveKeyValAppKey().then(function (appKey) {
+          if (!appKey) return [];
+          return fetch(KEYVAL_API_BASE + '/' + encodeURIComponent(appKey) + '/' + encodeURIComponent(KEYVAL_SHARED_KEY_NAME) + '?t=' + Date.now(), { cache: 'no-store' })
+            .then(function (res) {
+              if (!res || !res.ok) return [];
+              return res.text();
+            })
+            .then(function (rawText) {
+              return parseRemoteMessagesPayload(rawText);
+            })
+            .catch(function () {
+              return [];
+            });
+        });
+
         return Promise.all([appsScriptReq, blobReq, pubKvReq, immanuelReq]).then(function (parts) {
           return mergeMessageLists(
             mergeMessageLists(parts[0], parts[1]),
