@@ -3196,35 +3196,64 @@
       var adminMessagesList = document.getElementById('adminMessagesList');
       var currentIsAdmin = false;
       var visitRecorded = false;
-      var CLOUD_MAILBOX_KEY = 'egi_ruang_sunyi_inbox_v1';
-      var CLOUD_MAILBOX_BASE = 'https://kvdb.io/EgiRuangSunyiMailboxV1/';
-      var cloudMailboxReady = false;
-      var cloudMailboxInitPromise = null;
+      var CLOUD_MAILBOX_KEY = 'egi_ruang_sunyi_inbox_v2';
+      var KEYVAL_APP_KEY_STORAGE = 'egi_keyval_app_key_v1';
+      var KEYVAL_API_BASE = 'https://keyvalue.immanuel.co/api/KeyVal';
 
       function getSharedMailboxRoomKey() {
         return CLOUD_MAILBOX_KEY;
       }
 
-      function ensureCloudMailboxBucket() {
-        if (cloudMailboxReady) return Promise.resolve(true);
-        if (cloudMailboxInitPromise) return cloudMailboxInitPromise;
+      function getStoredKeyValAppKey() {
+        try {
+          var k = localStorage.getItem(KEYVAL_APP_KEY_STORAGE);
+          return k && k.trim() ? k.trim() : '';
+        } catch (e) {
+          return '';
+        }
+      }
 
-        cloudMailboxInitPromise = fetch(CLOUD_MAILBOX_BASE, { method: 'POST' })
+      function saveKeyValAppKey(k) {
+        try {
+          if (k) localStorage.setItem(KEYVAL_APP_KEY_STORAGE, String(k).trim());
+        } catch (e) {}
+      }
+
+      function resolveKeyValAppKey() {
+        var existing = getStoredKeyValAppKey();
+        if (existing) return Promise.resolve(existing);
+
+        return fetch(KEYVAL_API_BASE + '/GetAppKey', { cache: 'no-store' })
           .then(function (res) {
-            if (res.ok || res.status === 200 || res.status === 201) {
-              cloudMailboxReady = true;
-              return true;
-            }
-            return false;
+            if (!res.ok) throw new Error('appkey-err');
+            return res.text();
+          })
+          .then(function (raw) {
+            var cleaned = String(raw || '').replace(/['"\s]/g, '');
+            if (!cleaned) throw new Error('empty-appkey');
+            saveKeyValAppKey(cleaned);
+            return cleaned;
           })
           .catch(function () {
-            return false;
-          })
-          .finally(function () {
-            cloudMailboxInitPromise = null;
+            return '';
           });
+      }
 
-        return cloudMailboxInitPromise;
+      function parseRemoteMessagesPayload(rawText) {
+        if (!rawText) return [];
+        var trimmed = String(rawText).trim();
+        if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return [];
+        try {
+          var parsed = JSON.parse(trimmed);
+          if (typeof parsed === 'string') {
+            parsed = JSON.parse(parsed);
+          }
+          if (Array.isArray(parsed)) return parsed;
+          if (parsed && Array.isArray(parsed.messages)) return parsed.messages;
+          return [];
+        } catch (e) {
+          return [];
+        }
       }
 
       function getLocalMessages() {
@@ -3289,22 +3318,23 @@
 
       function fetchCloudMessages(callback) {
         var localList = getLocalMessages();
-        var remoteUrl = CLOUD_MAILBOX_BASE + encodeURIComponent(getSharedMailboxRoomKey()) + '?t=' + Date.now();
 
         if (adminMessagesList && currentIsAdmin && (!adminMessagesList.innerHTML || adminMessagesList.innerHTML.indexOf('Memuat') !== -1 || adminMessagesList.innerHTML.indexOf('Loading') !== -1)) {
           adminMessagesList.innerHTML = '<p class="text-xs text-zinc-500 text-center py-6">' + t('loadingInbox') + '</p>';
         }
 
-        ensureCloudMailboxBucket()
-          .then(function () {
-            return fetch(remoteUrl, { cache: 'no-store' });
+        resolveKeyValAppKey()
+          .then(function (appKey) {
+            if (!appKey) throw new Error('no-appkey');
+            var getUrl = KEYVAL_API_BASE + '/GetValue/' + encodeURIComponent(appKey) + '/' + encodeURIComponent(getSharedMailboxRoomKey()) + '?t=' + Date.now();
+            return fetch(getUrl, { cache: 'no-store' });
           })
           .then(function (res) {
-            if (!res.ok) throw new Error('empty');
-            return res.json();
+            if (!res.ok) throw new Error('get-err');
+            return res.text();
           })
-          .then(function (data) {
-            var remoteList = Array.isArray(data) ? data : (Array.isArray(data && data.messages) ? data.messages : []);
+          .then(function (rawText) {
+            var remoteList = parseRemoteMessagesPayload(rawText);
             var merged = mergeMessageLists(localList, remoteList);
             saveLocalMessages(merged);
             if (callback) callback(merged);
@@ -3319,34 +3349,36 @@
         var updatedLocal = mergeMessageLists(localList, [newMsg]);
         saveLocalMessages(updatedLocal);
 
-        var remoteUrl = CLOUD_MAILBOX_BASE + encodeURIComponent(getSharedMailboxRoomKey());
+        resolveKeyValAppKey()
+          .then(function (appKey) {
+            if (!appKey) return updatedLocal;
 
-        ensureCloudMailboxBucket()
-          .then(function () {
-            return fetch(remoteUrl + '?t=' + Date.now(), { cache: 'no-store' })
+            var keyPath = encodeURIComponent(appKey) + '/' + encodeURIComponent(getSharedMailboxRoomKey());
+            var getUrl = KEYVAL_API_BASE + '/GetValue/' + keyPath + '?t=' + Date.now();
+
+            return fetch(getUrl, { cache: 'no-store' })
               .then(function (res) {
-                if (!res.ok) return [];
-                return res.json();
+                if (!res.ok) return '';
+                return res.text();
               })
               .catch(function () {
-                return [];
-              });
-          })
-          .then(function (latestRemote) {
-            var remoteList = Array.isArray(latestRemote) ? latestRemote : (Array.isArray(latestRemote && latestRemote.messages) ? latestRemote.messages : []);
-            var mergedToSave = mergeMessageLists(updatedLocal, remoteList);
-            saveLocalMessages(mergedToSave);
+                return '';
+              })
+              .then(function (rawRemote) {
+                var remoteList = parseRemoteMessagesPayload(rawRemote);
+                var mergedToSave = mergeMessageLists(updatedLocal, remoteList);
+                saveLocalMessages(mergedToSave);
 
-            return fetch(remoteUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(mergedToSave)
-            })
-              .then(function () {
-                return mergedToSave;
-              })
-              .catch(function () {
-                return mergedToSave;
+                var serialized = JSON.stringify(mergedToSave);
+                var updateUrl = KEYVAL_API_BASE + '/UpdateValue/' + keyPath + '/' + encodeURIComponent(serialized);
+
+                return fetch(updateUrl, { method: 'POST' })
+                  .then(function () {
+                    return mergedToSave;
+                  })
+                  .catch(function () {
+                    return mergedToSave;
+                  });
               });
           })
           .then(function (finalList) {
@@ -3432,8 +3464,8 @@
       }
 
       var VISITOR_COUNTER_NAMESPACE = 'egi_ruang_sunyi_catatan_kecil';
-      var VISITOR_COUNTER_KEY = 'total_pengunjung_v1';
-      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v1';
+      var VISITOR_COUNTER_KEY = 'total_pengunjung_v2';
+      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v2';
 
       function renderVisitorCount(val) {
         if (!visitorCountValue) return;
@@ -3458,8 +3490,8 @@
       function syncCloudVisitorCounter(increment, callback) {
         var cachedCount = readCachedVisitorCount();
         var endpoint = increment
-          ? 'https://api.counterapi.dev/v1/' + VISITOR_COUNTER_NAMESPACE + '/' + VISITOR_COUNTER_KEY + '/up'
-          : 'https://api.counterapi.dev/v1/' + VISITOR_COUNTER_NAMESPACE + '/' + VISITOR_COUNTER_KEY;
+          ? 'https://api.abacus.jasoncameron.dev/hit/' + encodeURIComponent(VISITOR_COUNTER_NAMESPACE) + '/' + encodeURIComponent(VISITOR_COUNTER_KEY)
+          : 'https://api.abacus.jasoncameron.dev/get/' + encodeURIComponent(VISITOR_COUNTER_NAMESPACE) + '/' + encodeURIComponent(VISITOR_COUNTER_KEY);
 
         fetch(endpoint + '?t=' + Date.now(), { cache: 'no-store' })
           .then(function (res) {
@@ -3467,13 +3499,12 @@
             return res.json();
           })
           .then(function (data) {
-            var remoteCount = (data && typeof data.count === 'number')
-              ? data.count
-              : (data && typeof data.value === 'number' ? data.value : null);
+            var remoteCount = (data && typeof data.value === 'number')
+              ? data.value
+              : (data && typeof data.count === 'number' ? data.count : null);
             if (typeof remoteCount === 'number') {
-              var finalCount = Math.max(remoteCount, cachedCount + (increment ? 1 : 0));
-              renderVisitorCount(finalCount);
-              if (callback) callback(finalCount);
+              renderVisitorCount(remoteCount);
+              if (callback) callback(remoteCount);
               return;
             }
             throw new Error('no-count');
