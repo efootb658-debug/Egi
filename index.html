@@ -3326,14 +3326,18 @@
       var adminMessagesList = document.getElementById('adminMessagesList');
       var currentIsAdmin = false;
       var visitRecorded = false;
-      var CLOUD_MAILBOX_KEY = 'egi_ruang_sunyi_inbox_v3';
-      var KEYVAL_APP_KEY_STORAGE = 'egi_keyval_app_key_v2';
+      var CLOUD_MAILBOX_KEY = 'egi_ruang_sunyi_inbox_v4';
+      var SHARED_ROOM_ID = 'egi_ruang_sunyi_shared_room_2121_v4';
+      var KEYVAL_APP_KEY_STORAGE = 'egi_keyval_app_key_v4';
       var KEYVAL_API_BASE = 'https://keyvalue.immanuel.co/api/KeyVal';
-      var KVDB_BUCKET_URL = 'https://kvdb.io/EgiRuangSunyiMailboxV3/messages';
-      var FORMSUBMIT_AJAX_ENDPOINT = 'https://formsubmit.co/ajax/egi.ruangsunyi.inbox@gmail.com';
-      var SHARED_ROOM_ID = 'egi_ruang_sunyi_shared_room_2121_v3';
+      var KEYVAL_SHARED_KEY_NAME = 'egi_ruang_sunyi_msg_list_v4';
+      var KVDB_BUCKET_URL = 'https://kvdb.io/EgiRuangSunyiMailboxV4/messages';
       var PUBLIC_KV_GET_URL = 'https://api.keyvalue.xyz/get/' + encodeURIComponent(SHARED_ROOM_ID);
       var PUBLIC_KV_SET_URL = 'https://api.keyvalue.xyz/set/' + encodeURIComponent(SHARED_ROOM_ID);
+      var FORMSUBMIT_AJAX_ENDPOINT = 'https://formsubmit.co/ajax/egi.ruangsunyi.inbox@gmail.com';
+      var VISITOR_COUNTER_NAMESPACE = 'egi_ruang_sunyi_catatan_kecil';
+      var VISITOR_COUNTER_KEY = 'total_pengunjung_v4';
+      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v4';
 
       function getSharedMailboxRoomKey() {
         return CLOUD_MAILBOX_KEY;
@@ -3420,7 +3424,7 @@
             unique.push(item);
           }
         }
-        return unique.slice(-150);
+        return unique.slice(-200);
       }
 
       function renderAdminMessages(messages) {
@@ -3452,11 +3456,19 @@
       }
 
       function fetchSharedRoomMessages() {
-        return fetch(KVDB_BUCKET_URL + '?t=' + Date.now(), { cache: 'no-store' })
+        var kvdbReq = fetch(KVDB_BUCKET_URL + '?t=' + Date.now(), { cache: 'no-store' })
           .then(function (res) {
-            if (!res.ok) return fetch(PUBLIC_KV_GET_URL + '?t=' + Date.now(), { cache: 'no-store' });
-            return res;
+            if (!res || !res.ok) return [];
+            return res.text();
           })
+          .then(function (rawText) {
+            return parseRemoteMessagesPayload(rawText);
+          })
+          .catch(function () {
+            return [];
+          });
+
+        var pubKvReq = fetch(PUBLIC_KV_GET_URL + '?t=' + Date.now(), { cache: 'no-store' })
           .then(function (res) {
             if (!res || !res.ok) return [];
             return res.text();
@@ -3465,40 +3477,68 @@
             if (!rawText) return [];
             try {
               var outer = JSON.parse(rawText);
-              if (outer && typeof outer.value === 'string') {
-                return parseRemoteMessagesPayload(outer.value);
-              }
-              if (outer && Array.isArray(outer.value)) {
-                return outer.value;
-              }
+              if (outer && typeof outer.value === 'string') return parseRemoteMessagesPayload(outer.value);
+              if (outer && Array.isArray(outer.value)) return outer.value;
             } catch (e) {}
             return parseRemoteMessagesPayload(rawText);
           })
           .catch(function () {
             return [];
           });
+
+        var immanuelReq = resolveKeyValAppKey().then(function (appKey) {
+          if (!appKey) return [];
+          return fetch(KEYVAL_API_BASE + '/' + encodeURIComponent(appKey) + '/' + encodeURIComponent(KEYVAL_SHARED_KEY_NAME) + '?t=' + Date.now(), { cache: 'no-store' })
+            .then(function (res) {
+              if (!res || !res.ok) return [];
+              return res.text();
+            })
+            .then(function (rawText) {
+              return parseRemoteMessagesPayload(rawText);
+            })
+            .catch(function () {
+              return [];
+            });
+        });
+
+        return Promise.all([kvdbReq, pubKvReq, immanuelReq]).then(function (parts) {
+          return mergeMessageLists(mergeMessageLists(parts[0], parts[1]), parts[2]);
+        });
       }
 
       function writeSharedRoomMessages(list) {
         var payload = JSON.stringify(list);
-        return fetch(KVDB_BUCKET_URL, {
+
+        var kvdbWrite = fetch(KVDB_BUCKET_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: payload
         })
-          .then(function (res) {
-            if (res && res.ok) return true;
-            return fetch(PUBLIC_KV_SET_URL, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ value: payload })
-            })
-              .then(function (r2) { return Boolean(r2 && r2.ok); })
-              .catch(function () { return false; });
+          .then(function (res) { return Boolean(res && res.ok); })
+          .catch(function () { return false; });
+
+        var pubKvWrite = fetch(PUBLIC_KV_SET_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: payload })
+        })
+          .then(function (res) { return Boolean(res && res.ok); })
+          .catch(function () { return false; });
+
+        var immanuelWrite = resolveKeyValAppKey().then(function (appKey) {
+          if (!appKey) return false;
+          return fetch(KEYVAL_API_BASE + '/' + encodeURIComponent(appKey) + '/' + encodeURIComponent(KEYVAL_SHARED_KEY_NAME), {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: payload
           })
-          .catch(function () {
-            return false;
-          });
+            .then(function (res) { return Boolean(res && res.ok); })
+            .catch(function () { return false; });
+        });
+
+        return Promise.all([kvdbWrite, pubKvWrite, immanuelWrite]).then(function (results) {
+          return Boolean(results[0] || results[1] || results[2]);
+        });
       }
 
       function fetchCloudMessages(callback) {
@@ -3510,19 +3550,17 @@
 
         if (window.__firestoreBridge && window.__firestoreBridge.isReady()) {
           window.__firestoreBridge.fetchMessages().then(function (fsList) {
-            if (Array.isArray(fsList) && fsList.length > 0) {
-              var mergedFs = mergeMessageLists(localList, fsList);
-              saveLocalMessages(mergedFs);
-              if (callback) callback(mergedFs);
-              return;
-            }
             fetchSharedRoomMessages().then(function (roomList) {
-              var mergedRoom = mergeMessageLists(localList, roomList);
-              saveLocalMessages(mergedRoom);
-              if (callback) callback(mergedRoom);
+              var merged = mergeMessageLists(mergeMessageLists(localList, fsList || []), roomList);
+              saveLocalMessages(merged);
+              if (callback) callback(merged);
             });
           }).catch(function () {
-            if (callback) callback(localList);
+            fetchSharedRoomMessages().then(function (roomList) {
+              var merged = mergeMessageLists(localList, roomList);
+              saveLocalMessages(merged);
+              if (callback) callback(merged);
+            });
           });
           return;
         }
@@ -3601,12 +3639,12 @@
           if (!guestMsgModal) return;
           guestMsgModal.style.display = 'flex';
           if (currentIsAdmin) {
-            if (guestMsgModalTitle) guestMsgModalTitle.textContent = 'Pesan Masuk untuk Egi';
+            if (guestMsgModalTitle) guestMsgModalTitle.textContent = t('modalAdminTitle');
             if (guestMsgFormView) guestMsgFormView.style.display = 'none';
             if (adminInboxView) adminInboxView.style.display = 'block';
             fetchCloudMessages(renderAdminMessages);
           } else {
-            if (guestMsgModalTitle) guestMsgModalTitle.textContent = 'Titip Pesan untuk Egi';
+            if (guestMsgModalTitle) guestMsgModalTitle.textContent = t('modalVisitorTitle');
             if (guestMsgFormView) guestMsgFormView.style.display = 'block';
             if (adminInboxView) adminInboxView.style.display = 'none';
             if (guestTextInput) guestTextInput.focus();
@@ -3650,7 +3688,7 @@
         refreshInboxBtn.addEventListener('click', function () {
           fetchCloudMessages(function (list) {
             renderAdminMessages(list);
-            showToast('Pesan diperbarui');
+            showToast(t('toastInboxRefreshed'));
           });
         });
       }
@@ -3660,11 +3698,11 @@
           var text = guestTextInput ? guestTextInput.value.trim() : '';
           var sender = guestSenderInput ? guestSenderInput.value.trim() : '';
           if (!text) {
-            showToast('Tulis pesanmu terlebih dahulu');
+            showToast(t('toastNeedMsg'));
             return;
           }
           sendGuestMsgBtn.disabled = true;
-          sendGuestMsgBtn.textContent = 'Mengirim...';
+          sendGuestMsgBtn.textContent = t('sendingMsgBtn');
           var now = new Date();
           var timeStr =
             String(now.getDate()).padStart(2, '0') + '/' +
@@ -3674,25 +3712,22 @@
           pushCloudMessage(
             {
               id: String(Date.now()) + '_' + Math.random().toString(36).slice(2, 7),
-              sender: sender || 'Anonim',
+              sender: sender || t('anonSender'),
               text: text,
-              time: timeStr
+              time: timeStr,
+              createdAtMs: Date.now()
             },
             function () {
               sendGuestMsgBtn.disabled = false;
-              sendGuestMsgBtn.textContent = 'Kirim Pesan';
+              sendGuestMsgBtn.textContent = t('sendMsgBtn');
               if (guestTextInput) guestTextInput.value = '';
               if (guestSenderInput) guestSenderInput.value = '';
               if (guestMsgModal) guestMsgModal.style.display = 'none';
-              showToast('Pesan terkirim untuk Egi');
+              showToast(t('toastMsgSent'));
             }
           );
         });
       }
-
-      var VISITOR_COUNTER_NAMESPACE = 'egi_ruang_sunyi_catatan_kecil';
-      var VISITOR_COUNTER_KEY = 'total_pengunjung_v2';
-      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v2';
 
       function renderVisitorCount(val) {
         if (!visitorCountValue) return;
