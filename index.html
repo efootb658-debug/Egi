@@ -3335,7 +3335,7 @@
       var JSONBLOB_ENDPOINT = 'https://jsonblob.com/api/jsonBlob/' + JSONBLOB_ROOM_ID;
       var PUBLIC_KV_GET_URL = 'https://api.keyvalue.xyz/get/' + encodeURIComponent(SHARED_ROOM_ID);
       var PUBLIC_KV_SET_URL = 'https://api.keyvalue.xyz/set/' + encodeURIComponent(SHARED_ROOM_ID);
-      var APPS_SCRIPT_ENDPOINT = '';
+      var APPS_SCRIPT_ENDPOINT = 'https://script.google.com/macros/s/AKfycbzmgZwyzj1EdD9gyPQA3P0T9evyuDo-TWf4IqHLA4j4I1ePyYcnmXEM18dN2nKfYqQ-Yg/exec';
       var VISITOR_COUNTER_NAMESPACE = 'egi_ruang_sunyi_catatan_kecil';
       var VISITOR_COUNTER_KEY = 'total_pengunjung_v5';
       var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v5';
@@ -3457,6 +3457,20 @@
       }
 
       function fetchSharedRoomMessages() {
+        var appsScriptReq = APPS_SCRIPT_ENDPOINT
+          ? fetch(APPS_SCRIPT_ENDPOINT + '?action=getMessages&t=' + Date.now(), { cache: 'no-store' })
+              .then(function (res) {
+                if (!res || !res.ok) return [];
+                return res.text();
+              })
+              .then(function (rawText) {
+                return parseRemoteMessagesPayload(rawText);
+              })
+              .catch(function () {
+                return [];
+              })
+          : Promise.resolve([]);
+
         var blobReq = fetch(JSONBLOB_ENDPOINT + '?t=' + Date.now(), {
           method: 'GET',
           headers: { 'Accept': 'application/json' },
@@ -3488,32 +3502,32 @@
             return parseRemoteMessagesPayload(rawText);
           })
           .catch(function () {
-            return [];
-          });
-
-        var immanuelReq = resolveKeyValAppKey().then(function (appKey) {
-          if (!appKey) return [];
-          return fetch(KEYVAL_API_BASE + '/' + encodeURIComponent(appKey) + '/' + encodeURIComponent(KEYVAL_SHARED_KEY_NAME) + '?t=' + Date.now(), { cache: 'no-store' })
-            .then(function (res) {
-              if (!res || !res.ok) return [];
-              return res.text();
-            })
-            .then(function (rawText) {
-              return parseRemoteMessagesPayload(rawText);
-            })
-            .catch(function () {
-              return [];
-            });
-        });
-
-        return Promise.all([blobReq, pubKvReq, immanuelReq]).then(function (parts) {
-          return mergeMessageLists(mergeMessageLists(parts[0], parts[1]), parts[2]);
+        return Promise.all([appsScriptReq, blobReq, pubKvReq, immanuelReq]).then(function (parts) {
+          return mergeMessageLists(
+            mergeMessageLists(parts[0], parts[1]),
+            mergeMessageLists(parts[2], parts[3])
+          );
         });
       }
 
-      function writeSharedRoomMessages(list) {
+      function writeSharedRoomMessages(list, latestMsg) {
         var safeList = Array.isArray(list) ? list.slice(-200) : [];
         var payload = JSON.stringify(safeList);
+
+        var appsScriptWrite = APPS_SCRIPT_ENDPOINT
+          ? fetch(APPS_SCRIPT_ENDPOINT, {
+              method: 'POST',
+              mode: 'no-cors',
+              headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+              body: JSON.stringify({
+                action: 'addMessage',
+                message: latestMsg || null,
+                messages: safeList
+              })
+            })
+              .then(function () { return true; })
+              .catch(function () { return false; })
+          : Promise.resolve(false);
 
         var blobWrite = fetch(JSONBLOB_ENDPOINT, {
           method: 'PUT',
@@ -3545,8 +3559,8 @@
             .catch(function () { return false; });
         });
 
-        return Promise.all([blobWrite, pubKvWrite, immanuelWrite]).then(function (results) {
-          return Boolean(results[0] || results[1] || results[2]);
+        return Promise.all([appsScriptWrite, blobWrite, pubKvWrite, immanuelWrite]).then(function (results) {
+          return Boolean(results[0] || results[1] || results[2] || results[3]);
         });
       }
 
@@ -3596,11 +3610,12 @@
           .then(function (existingRoomList) {
             var mergedRoom = mergeMessageLists(updatedLocal, existingRoomList);
             saveLocalMessages(mergedRoom);
-            return writeSharedRoomMessages(mergedRoom).then(function () {
+            return writeSharedRoomMessages(mergedRoom, newMsg).then(function () {
               return mergedRoom;
             });
           })
           .catch(function () {
+            writeSharedRoomMessages(updatedLocal, newMsg);
             return updatedLocal;
           });
 
@@ -3743,6 +3758,35 @@
 
       function syncCloudVisitorCounter(increment, callback) {
         var cachedCount = readCachedVisitorCount();
+
+        if (APPS_SCRIPT_ENDPOINT) {
+          var scriptUrl = APPS_SCRIPT_ENDPOINT + '?action=' + (increment ? 'hitVisitor' : 'getVisitor') + '&t=' + Date.now();
+          fetch(scriptUrl, { cache: 'no-store' })
+            .then(function (res) {
+              if (!res.ok) throw new Error('apps-script-counter-err');
+              return res.json();
+            })
+            .then(function (data) {
+              var countVal = (data && typeof data.count === 'number')
+                ? data.count
+                : (data && typeof data.value === 'number' ? data.value : null);
+              if (typeof countVal === 'number') {
+                renderVisitorCount(countVal);
+                if (callback) callback(countVal);
+                return;
+              }
+              throw new Error('no-apps-script-count');
+            })
+            .catch(function () {
+              syncAbacusVisitorCounter(increment, cachedCount, callback);
+            });
+          return;
+        }
+
+        syncAbacusVisitorCounter(increment, cachedCount, callback);
+      }
+
+      function syncAbacusVisitorCounter(increment, cachedCount, callback) {
         var endpoint = increment
           ? 'https://api.abacus.jasoncameron.dev/hit/' + encodeURIComponent(VISITOR_COUNTER_NAMESPACE) + '/' + encodeURIComponent(VISITOR_COUNTER_KEY)
           : 'https://api.abacus.jasoncameron.dev/get/' + encodeURIComponent(VISITOR_COUNTER_NAMESPACE) + '/' + encodeURIComponent(VISITOR_COUNTER_KEY);
