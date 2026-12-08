@@ -26,126 +26,6 @@
     };
   </script>
 
-  <!-- Firebase Firestore & Auth SDK for Real Cross-Device Inbox -->
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, collection, addDoc, getDocs, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
-    var dbInstance = null;
-    var authInstance = null;
-    var activeUser = null;
-    var appIdResolved = typeof __app_id !== 'undefined' && __app_id ? String(__app_id) : 'egi-ruang-sunyi-v1';
-    var inboxUnsubscribe = null;
-
-    function getPublicMailboxCollection() {
-      if (!dbInstance) return null;
-      return collection(dbInstance, 'artifacts', appIdResolved, 'public', 'data', 'egi_visitor_messages');
-    }
-
-    async function initFirestoreBridge() {
-      try {
-        if (typeof __firebase_config === 'undefined' || !__firebase_config) return;
-        var cfg = typeof __firebase_config === 'string' ? JSON.parse(__firebase_config) : __firebase_config;
-        if (!cfg || !cfg.apiKey) return;
-
-        var app = initializeApp(cfg);
-        authInstance = getAuth(app);
-        dbInstance = getFirestore(app);
-
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(authInstance, __initial_auth_token);
-        } else {
-          await signInAnonymously(authInstance);
-        }
-        activeUser = authInstance.currentUser;
-
-        var colRef = getPublicMailboxCollection();
-        if (colRef && activeUser && typeof window.__onFirestoreMailboxReady === 'function') {
-          window.__onFirestoreMailboxReady(colRef, { getDocs: getDocs, onSnapshot: onSnapshot, addDoc: addDoc });
-        }
-      } catch (e) {
-        // Fallback smoothly handled in non-module script
-      }
-    }
-
-    window.__firestoreBridge = {
-      isReady: function () {
-        return Boolean(dbInstance && activeUser);
-      },
-      saveMessage: async function (msgObj) {
-        if (!dbInstance || !activeUser) return false;
-        var colRef = getPublicMailboxCollection();
-        if (!colRef) return false;
-        await addDoc(colRef, {
-          id: String(msgObj.id || Date.now()),
-          sender: String(msgObj.sender || 'Anonim'),
-          text: String(msgObj.text || ''),
-          time: String(msgObj.time || ''),
-          createdAtMs: Number(msgObj.createdAtMs || Date.now())
-        });
-        return true;
-      },
-      fetchMessages: async function () {
-        if (!dbInstance || !activeUser) return null;
-        var colRef = getPublicMailboxCollection();
-        if (!colRef) return null;
-        var snap = await getDocs(colRef);
-        var list = [];
-        snap.forEach(function (docSnap) {
-          var d = docSnap.data() || {};
-          if (d.text) {
-            list.push({
-              id: d.id || docSnap.id,
-              sender: d.sender || 'Anonim',
-              text: d.text,
-              time: d.time || '',
-              createdAtMs: Number(d.createdAtMs || 0)
-            });
-          }
-        });
-        list.sort(function (a, b) {
-          return (a.createdAtMs || 0) - (b.createdAtMs || 0);
-        });
-        return list;
-      },
-      subscribeMessages: function (onUpdate) {
-        if (!dbInstance || !activeUser) return;
-        var colRef = getPublicMailboxCollection();
-        if (!colRef) return;
-        if (inboxUnsubscribe) {
-          try { inboxUnsubscribe(); } catch (e) {}
-          inboxUnsubscribe = null;
-        }
-        inboxUnsubscribe = onSnapshot(
-          colRef,
-          function (snap) {
-            var list = [];
-            snap.forEach(function (docSnap) {
-              var d = docSnap.data() || {};
-              if (d.text) {
-                list.push({
-                  id: d.id || docSnap.id,
-                  sender: d.sender || 'Anonim',
-                  text: d.text,
-                  time: d.time || '',
-                  createdAtMs: Number(d.createdAtMs || 0)
-                });
-              }
-            });
-            list.sort(function (a, b) {
-              return (a.createdAtMs || 0) - (b.createdAtMs || 0);
-            });
-            if (typeof onUpdate === 'function') onUpdate(list);
-          },
-          function () {}
-        );
-      }
-    };
-
-    initFirestoreBridge();
-  </script>
-
   <style>
     :root {
       --bg-stage-dark: #0f1014;
@@ -1300,6 +1180,7 @@
       var err = document.getElementById('adminPassError');
       if (!inp) return;
       if (inp.value === window.ADMIN_PASS) {
+        window.__adminKey = inp.value;
         if (err) err.style.display = 'none';
         window.unlockEntryPortal(true);
       } else {
@@ -3326,106 +3207,40 @@
       var adminMessagesList = document.getElementById('adminMessagesList');
       var currentIsAdmin = false;
       var visitRecorded = false;
-      var CLOUD_MAILBOX_KEY = 'egi_ruang_sunyi_inbox_v5';
-      var SHARED_ROOM_ID = 'egi_ruang_sunyi_shared_room_2121_v5';
-      var KEYVAL_APP_KEY_STORAGE = 'egi_keyval_app_key_v5';
-      var KEYVAL_API_BASE = 'https://keyvalue.immanuel.co/api/KeyVal';
-      var KEYVAL_SHARED_KEY_NAME = 'egi_ruang_sunyi_msg_list_v5';
-      var JSONBLOB_ROOM_ID = '019b0c7a-7d4e-7b2a-9c11-8e4f2a6b9012';
-      var JSONBLOB_ENDPOINT = 'https://jsonblob.com/api/jsonBlob/' + JSONBLOB_ROOM_ID;
-      var PUBLIC_KV_GET_URL = 'https://api.keyvalue.xyz/get/' + encodeURIComponent(SHARED_ROOM_ID);
-      var PUBLIC_KV_SET_URL = 'https://api.keyvalue.xyz/set/' + encodeURIComponent(SHARED_ROOM_ID);
       var APPS_SCRIPT_ENDPOINT = 'https://script.google.com/macros/s/AKfycbzmgZwyzj1EdD9gyPQA3P0T9evyuDo-TWf4IqHLA4j4I1ePyYcnmXEM18dN2nKfYqQ-Yg/exec';
-      var VISITOR_COUNTER_NAMESPACE = 'egi_ruang_sunyi_catatan_kecil';
-      var VISITOR_COUNTER_KEY = 'total_pengunjung_v5';
-      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v5';
+      var VISITOR_COUNTER_CACHE_KEY = 'egi_visitor_count_cache_v5'; // hanya cache tampilan, angka asli di Google Sheets
+      var VISITOR_SESSION_FLAG = 'egi_visit_counted_v5';
+      var INBOX_POLL_MS = 30000;
+      var inboxCache = []; // hanya di memori; sumber kebenaran = Google Sheets
 
-      function getSharedMailboxRoomKey() {
-        return CLOUD_MAILBOX_KEY;
+      // GET ke Apps Script. Membaca JSON {ok:true,...}; melempar error jika gagal.
+      function apiGet(params) {
+        var qs = Object.keys(params).map(function (k) {
+          return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+        }).join('&');
+        return fetch(APPS_SCRIPT_ENDPOINT + '?' + qs + '&t=' + Date.now(), {
+          method: 'GET',
+          cache: 'no-store',
+          redirect: 'follow'
+        }).then(parseApiResponse);
       }
 
-      function getStoredKeyValAppKey() {
-        try {
-          var k = localStorage.getItem(KEYVAL_APP_KEY_STORAGE);
-          return k && k.trim() ? k.trim() : '';
-        } catch (e) {
-          return '';
-        }
+      // POST text/plain (request "sederhana" => tanpa preflight CORS) dan respons tetap bisa dibaca.
+      function apiPost(payload) {
+        return fetch(APPS_SCRIPT_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+          redirect: 'follow'
+        }).then(parseApiResponse);
       }
 
-      function saveKeyValAppKey(k) {
-        try {
-          if (k) localStorage.setItem(KEYVAL_APP_KEY_STORAGE, String(k).trim());
-        } catch (e) {}
-      }
-
-      function resolveKeyValAppKey() {
-        var existing = getStoredKeyValAppKey();
-        if (existing) return Promise.resolve(existing);
-
-        return fetch(KEYVAL_API_BASE + '/GetAppKey', { cache: 'no-store' })
-          .then(function (res) {
-            if (!res.ok) throw new Error('appkey-err');
-            return res.text();
-          })
-          .then(function (raw) {
-            var cleaned = String(raw || '').replace(/['"\s]/g, '');
-            if (!cleaned) throw new Error('empty-appkey');
-            saveKeyValAppKey(cleaned);
-            return cleaned;
-          })
-          .catch(function () {
-            return '';
-          });
-      }
-
-      function parseRemoteMessagesPayload(rawText) {
-        if (!rawText) return [];
-        var trimmed = String(rawText).trim();
-        if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return [];
-        try {
-          var parsed = JSON.parse(trimmed);
-          if (typeof parsed === 'string') {
-            parsed = JSON.parse(parsed);
-          }
-          if (Array.isArray(parsed)) return parsed;
-          if (parsed && Array.isArray(parsed.messages)) return parsed.messages;
-          return [];
-        } catch (e) {
-          return [];
-        }
-      }
-
-      function getLocalMessages() {
-        try {
-          var raw = localStorage.getItem(getSharedMailboxRoomKey());
-          var parsed = raw ? JSON.parse(raw) : [];
-          return Array.isArray(parsed) ? parsed : [];
-        } catch (e) {
-          return [];
-        }
-      }
-
-      function saveLocalMessages(list) {
-        try {
-          localStorage.setItem(getSharedMailboxRoomKey(), JSON.stringify(list));
-        } catch (e) {}
-      }
-
-      function mergeMessageLists(listA, listB) {
-        var combined = (Array.isArray(listA) ? listA : []).concat(Array.isArray(listB) ? listB : []);
-        var seen = {};
-        var unique = [];
-        for (var i = 0; i < combined.length; i++) {
-          var item = combined[i];
-          if (!item || !item.text) continue;
-          var sig = item.id || (String(item.sender || '') + '|' + String(item.time || '') + '|' + String(item.text || ''));
-          if (!seen[sig]) {
-            seen[sig] = true;
-            unique.push(item);
-          }
-        }
-        return unique.slice(-200);
+      function parseApiResponse(res) {
+        if (!res.ok) throw new Error('http_' + res.status);
+        return res.json().then(function (data) {
+          if (!data || data.ok !== true) throw new Error((data && data.error) || 'bad_response');
+          return data;
+        });
       }
 
       function renderAdminMessages(messages) {
@@ -3456,208 +3271,50 @@
         adminMessagesList.innerHTML = html;
       }
 
-      function fetchSharedRoomMessages() {
-        var appsScriptReq = APPS_SCRIPT_ENDPOINT
-          ? fetch(APPS_SCRIPT_ENDPOINT + '?action=getMessages&t=' + Date.now(), { cache: 'no-store' })
-              .then(function (res) {
-                if (!res || !res.ok) return [];
-                return res.text();
-              })
-              .then(function (rawText) {
-                return parseRemoteMessagesPayload(rawText);
-              })
-              .catch(function () {
-                return [];
-              })
-          : Promise.resolve([]);
-
-        var blobReq = fetch(JSONBLOB_ENDPOINT + '?t=' + Date.now(), {
-          method: 'GET',
-          headers: { 'Accept': 'application/json' },
-          cache: 'no-store'
-        })
-          .then(function (res) {
-            if (!res || !res.ok) return [];
-            return res.text();
-          })
-          .then(function (rawText) {
-            return parseRemoteMessagesPayload(rawText);
-          })
-          .catch(function () {
-            return [];
-          });
-
-        var pubKvReq = fetch(PUBLIC_KV_GET_URL + '?t=' + Date.now(), { cache: 'no-store' })
-          .then(function (res) {
-            if (!res || !res.ok) return [];
-            return res.text();
-          })
-          .then(function (rawText) {
-            if (!rawText) return [];
-            try {
-              var outer = JSON.parse(rawText);
-              if (outer && typeof outer.value === 'string') return parseRemoteMessagesPayload(outer.value);
-              if (outer && Array.isArray(outer.value)) return outer.value;
-            } catch (e) {}
-            return parseRemoteMessagesPayload(rawText);
-          })
-          .catch(function () {
-            return [];
-          });
-
-        var immanuelReq = resolveKeyValAppKey().then(function (appKey) {
-          if (!appKey) return [];
-          return fetch(KEYVAL_API_BASE + '/' + encodeURIComponent(appKey) + '/' + encodeURIComponent(KEYVAL_SHARED_KEY_NAME) + '?t=' + Date.now(), { cache: 'no-store' })
-            .then(function (res) {
-              if (!res || !res.ok) return [];
-              return res.text();
-            })
-            .then(function (rawText) {
-              return parseRemoteMessagesPayload(rawText);
-            })
-            .catch(function () {
-              return [];
-            });
-        });
-
-        return Promise.all([appsScriptReq, blobReq, pubKvReq, immanuelReq]).then(function (parts) {
-          return mergeMessageLists(
-            mergeMessageLists(parts[0], parts[1]),
-            mergeMessageLists(parts[2], parts[3])
-          );
-        });
-      }
-
-      function writeSharedRoomMessages(list, latestMsg) {
-        var safeList = Array.isArray(list) ? list.slice(-200) : [];
-        var payload = JSON.stringify(safeList);
-
-        var appsScriptWrite = APPS_SCRIPT_ENDPOINT
-          ? fetch(APPS_SCRIPT_ENDPOINT, {
-              method: 'POST',
-              mode: 'no-cors',
-              headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-              body: JSON.stringify({
-                action: 'addMessage',
-                message: latestMsg || null,
-                messages: safeList
-              })
-            })
-              .then(function () { return true; })
-              .catch(function () { return false; })
-          : Promise.resolve(false);
-
-        var blobWrite = fetch(JSONBLOB_ENDPOINT, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json'
-          },
-          body: payload
-        })
-          .then(function (res) { return Boolean(res && res.ok); })
-          .catch(function () { return false; });
-
-        var pubKvWrite = fetch(PUBLIC_KV_SET_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: payload })
-        })
-          .then(function (res) { return Boolean(res && res.ok); })
-          .catch(function () { return false; });
-
-        var immanuelWrite = resolveKeyValAppKey().then(function (appKey) {
-          if (!appKey) return false;
-          return fetch(KEYVAL_API_BASE + '/' + encodeURIComponent(appKey) + '/' + encodeURIComponent(KEYVAL_SHARED_KEY_NAME), {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-            body: payload
-          })
-            .then(function (res) { return Boolean(res && res.ok); })
-            .catch(function () { return false; });
-        });
-
-        return Promise.all([appsScriptWrite, blobWrite, pubKvWrite, immanuelWrite]).then(function (results) {
-          return Boolean(results[0] || results[1] || results[2] || results[3]);
-        });
-      }
-
-      function fetchCloudMessages(callback) {
-        var localList = getLocalMessages();
-
-        if (adminMessagesList && currentIsAdmin && (!adminMessagesList.innerHTML || adminMessagesList.innerHTML.indexOf('Memuat') !== -1 || adminMessagesList.innerHTML.indexOf('Loading') !== -1)) {
-          adminMessagesList.innerHTML = '<p class="text-xs text-zinc-500 text-center py-6">' + t('loadingInbox') + '</p>';
-        }
-
-        if (window.__firestoreBridge && window.__firestoreBridge.isReady()) {
-          window.__firestoreBridge.fetchMessages().then(function (fsList) {
-            fetchSharedRoomMessages().then(function (roomList) {
-              var merged = mergeMessageLists(mergeMessageLists(localList, fsList || []), roomList);
-              saveLocalMessages(merged);
-              if (callback) callback(merged);
-            });
-          }).catch(function () {
-            fetchSharedRoomMessages().then(function (roomList) {
-              var merged = mergeMessageLists(localList, roomList);
-              saveLocalMessages(merged);
-              if (callback) callback(merged);
-            });
-          });
+      function fetchCloudMessages(callback, silent) {
+        if (!currentIsAdmin) {
+          if (callback) callback([]);
           return;
         }
-
-        fetchSharedRoomMessages().then(function (roomList) {
-          var merged = mergeMessageLists(localList, roomList);
-          saveLocalMessages(merged);
-          if (callback) callback(merged);
-        }).catch(function () {
-          if (callback) callback(localList);
-        });
-      }
-
-      function pushCloudMessage(newMsg, done) {
-        var localList = getLocalMessages();
-        var updatedLocal = mergeMessageLists(localList, [newMsg]);
-        saveLocalMessages(updatedLocal);
-
-        var fsPromise = (window.__firestoreBridge && window.__firestoreBridge.isReady())
-          ? window.__firestoreBridge.saveMessage(newMsg).catch(function () { return false; })
-          : Promise.resolve(false);
-
-        var sharedRoomPromise = fetchSharedRoomMessages()
-          .then(function (existingRoomList) {
-            var mergedRoom = mergeMessageLists(updatedLocal, existingRoomList);
-            saveLocalMessages(mergedRoom);
-            return writeSharedRoomMessages(mergedRoom, newMsg).then(function () {
-              return mergedRoom;
-            });
-          })
-          .catch(function () {
-            writeSharedRoomMessages(updatedLocal, newMsg);
-            return updatedLocal;
-          });
-
-        Promise.all([fsPromise, sharedRoomPromise])
-          .then(function (results) {
-            var finalList = results && results[1] ? results[1] : updatedLocal;
-            if (done) done(finalList);
-          })
-          .catch(function () {
-            if (done) done(updatedLocal);
-          });
-      }
-
-      window.__onFirestoreMailboxReady = function () {
-        if (window.__firestoreBridge) {
-          window.__firestoreBridge.subscribeMessages(function (fsMessages) {
-            var merged = mergeMessageLists(getLocalMessages(), fsMessages);
-            saveLocalMessages(merged);
-            if (currentIsAdmin) {
-              renderAdminMessages(merged);
-            }
-          });
+        if (adminMessagesList && inboxCache.length === 0 && !silent) {
+          adminMessagesList.innerHTML = '<p class="text-xs text-zinc-500 text-center py-6">' + t('loadingInbox') + '</p>';
         }
-      };
+        apiGet({ action: 'getMessages', key: window.__adminKey || '' })
+          .then(function (data) {
+            inboxCache = Array.isArray(data.messages) ? data.messages : [];
+            if (callback) callback(inboxCache);
+          })
+          .catch(function () {
+            if (silent) return;
+            if (adminMessagesList && inboxCache.length === 0) {
+              adminMessagesList.innerHTML = '<p class="text-xs text-rose-400 text-center py-6">' + t('toastInboxError') + '</p>';
+            }
+            showToast(t('toastInboxError'));
+          });
+      }
+
+      // Kirim 1 pesan ke Google Sheets. done(true|false). Aman di-retry karena server menolak id ganda.
+      function pushCloudMessage(newMsg, done) {
+        function attempt(triesLeft) {
+          apiPost({ action: 'addMessage', message: newMsg })
+            .then(function () { if (done) done(true); })
+            .catch(function () {
+              if (triesLeft > 0) {
+                setTimeout(function () { attempt(triesLeft - 1); }, 1200);
+              } else if (done) {
+                done(false);
+              }
+            });
+        }
+        attempt(1);
+      }
+
+      // Admin: segarkan inbox otomatis selama tab terlihat
+      setInterval(function () {
+        if (currentIsAdmin && !document.hidden) {
+          fetchCloudMessages(renderAdminMessages, true);
+        }
+      }, INBOX_POLL_MS);
 
       if (guestMsgBtn) {
         guestMsgBtn.addEventListener('click', function () {
@@ -3692,7 +3349,7 @@
       if (exportInboxJsonBtn) {
         exportInboxJsonBtn.addEventListener('click', function () {
           try {
-            var msgs = getLocalMessages();
+            var msgs = inboxCache;
             var blob = new Blob([JSON.stringify(msgs, null, 2)], { type: 'application/json;charset=utf-8' });
             var url = URL.createObjectURL(blob);
             var a = document.createElement('a');
@@ -3742,13 +3399,18 @@
               time: timeStr,
               createdAtMs: Date.now()
             },
-            function () {
+            function (ok) {
               sendGuestMsgBtn.disabled = false;
               sendGuestMsgBtn.textContent = t('sendMsgBtn');
-              if (guestTextInput) guestTextInput.value = '';
-              if (guestSenderInput) guestSenderInput.value = '';
-              if (guestMsgModal) guestMsgModal.style.display = 'none';
-              showToast(t('toastMsgSent'));
+              if (ok) {
+                if (guestTextInput) guestTextInput.value = '';
+                if (guestSenderInput) guestSenderInput.value = '';
+                if (guestMsgModal) guestMsgModal.style.display = 'none';
+                showToast(t('toastMsgSent'));
+              } else {
+                // Gagal: teks tetap di kotak supaya pengunjung bisa coba lagi
+                showToast(t('toastMsgFail'));
+              }
             }
           );
         });
@@ -3775,66 +3437,29 @@
       }
 
       function syncCloudVisitorCounter(increment, callback) {
-        var cachedCount = readCachedVisitorCount();
-
-        if (APPS_SCRIPT_ENDPOINT) {
-          var scriptUrl = APPS_SCRIPT_ENDPOINT + '?action=' + (increment ? 'hitVisitor' : 'getVisitor') + '&t=' + Date.now();
-          fetch(scriptUrl, { cache: 'no-store' })
-            .then(function (res) {
-              if (!res.ok) throw new Error('apps-script-counter-err');
-              return res.json();
-            })
-            .then(function (data) {
-              var countVal = (data && typeof data.count === 'number')
-                ? data.count
-                : (data && typeof data.value === 'number' ? data.value : null);
-              if (typeof countVal === 'number') {
-                renderVisitorCount(countVal);
-                if (callback) callback(countVal);
-                return;
-              }
-              throw new Error('no-apps-script-count');
-            })
-            .catch(function () {
-              syncAbacusVisitorCounter(increment, cachedCount, callback);
-            });
-          return;
-        }
-
-        syncAbacusVisitorCounter(increment, cachedCount, callback);
-      }
-
-      function syncAbacusVisitorCounter(increment, cachedCount, callback) {
-        var endpoint = increment
-          ? 'https://api.abacus.jasoncameron.dev/hit/' + encodeURIComponent(VISITOR_COUNTER_NAMESPACE) + '/' + encodeURIComponent(VISITOR_COUNTER_KEY)
-          : 'https://api.abacus.jasoncameron.dev/get/' + encodeURIComponent(VISITOR_COUNTER_NAMESPACE) + '/' + encodeURIComponent(VISITOR_COUNTER_KEY);
-
-        fetch(endpoint + '?t=' + Date.now(), { cache: 'no-store' })
-          .then(function (res) {
-            if (!res.ok) throw new Error('counter-err');
-            return res.json();
-          })
+        apiGet({ action: increment ? 'hitVisitor' : 'getVisitor' })
           .then(function (data) {
-            var remoteCount = (data && typeof data.value === 'number')
-              ? data.value
-              : (data && typeof data.count === 'number' ? data.count : null);
-            if (typeof remoteCount === 'number') {
-              renderVisitorCount(remoteCount);
-              if (callback) callback(remoteCount);
-              return;
+            var n = Number(data.count);
+            if (isNaN(n)) throw new Error('no-count');
+            if (increment) {
+              try { sessionStorage.setItem(VISITOR_SESSION_FLAG, '1'); } catch (e) {}
             }
-            throw new Error('no-count');
+            renderVisitorCount(n);
+            if (callback) callback(n);
           })
           .catch(function () {
-            var nextLocal = cachedCount + (increment ? 1 : 0);
-            renderVisitorCount(nextLocal);
-            if (callback) callback(nextLocal);
+            // Gagal: biarkan angka cache tetap tampil, jangan menambah angka palsu
           });
       }
 
       function syncVisitorCounter(increment) {
         renderVisitorCount(readCachedVisitorCount());
-        syncCloudVisitorCounter(Boolean(increment));
+        var doHit = Boolean(increment);
+        if (doHit) {
+          // Refresh halaman dalam sesi yang sama tidak dihitung ulang
+          try { if (sessionStorage.getItem(VISITOR_SESSION_FLAG)) doHit = false; } catch (e) {}
+        }
+        syncCloudVisitorCounter(doHit);
       }
 
       function applyAdminToolsVisibility(isAdmin) {
@@ -5081,6 +4706,8 @@
           toastInboxRefreshed: 'Inbox refreshed',
           toastNeedMsg: 'Please write a message first',
           toastMsgSent: 'Message sent to Egi',
+          toastMsgFail: 'Failed to send. Check your connection and try again.',
+          toastInboxError: 'Could not load inbox. Check connection or admin key.',
           toastLeavesOn: 'Falling Leaves On',
           toastLeavesOff: 'Falling Leaves Paused',
           toastAdminOk: 'Admin Login Success',
@@ -5132,6 +4759,8 @@
           toastInboxRefreshed: 'Pesan diperbarui',
           toastNeedMsg: 'Tulis pesanmu terlebih dahulu',
           toastMsgSent: 'Pesan terkirim untuk Egi',
+          toastMsgFail: 'Gagal mengirim. Periksa koneksi lalu coba lagi.',
+          toastInboxError: 'Gagal memuat kotak masuk. Periksa koneksi atau kunci admin.',
           toastLeavesOn: 'Daun Gugur Aktif',
           toastLeavesOff: 'Daun Gugur Dijeda',
           toastAdminOk: 'Login Admin Berhasil',
